@@ -171,6 +171,30 @@ Known historical issue: some 1.4–1.13 builds ignored `response_mode=blocking` 
 | Optional node `height` / `width` / `viewport` | UI chrome; not required for execution | Included for sensible canvas layout on import |
 | `memory.query_prompt_template` | Present on newer LLM node exports; older graphs omit it | Included for chat context; safe if ignored by older runtimes |
 
+## Incident log — classifier JSON truncation (2026-07-19)
+
+Live instance: Dify CE docker tag **`1.16.0-rc1`** (schema above verified against tag
+1.16.0; the DSL imported and ran on rc1 without issue).
+
+First smoke run against the freshly published app (`smoke_test.py`, blocking mode):
+
+1. `general_chat` ("hi there, how are you today?") — **succeeded**, LLM answer returned.
+2. `medical_question` ("Do statins reduce the risk of heart attack in adults with high
+   cholesterol?") — **failed** with this exact response body:
+
+```json
+{"code": "invalid_param", "message": "Run failed: got invalid json object. error: Expecting ',' delimiter: line 1 column 83 (char 82)", "status": 400}
+```
+
+Root cause: the Question Classifier node makes the model emit a JSON object that echoes
+the chosen class **name**; the original DSL used the paragraph-length class descriptions
+as names and capped the node at `max_tokens: 64`. The full echo needs **100 tokens**
+(measured with the served model's tokenizer — see `reports/intent_eval.json` →
+`dify_classifier_json_tokens`), so generation stopped mid-object and the JSON parse died
+at column 83. Fix applied to the DSL: short class names ("Medical question" etc., 47
+tokens), routing guidance moved to `instruction`, cap raised to 256. After re-import and
+publish, `smoke_test.py` passed 3/3.
+
 ## Files produced
 
 1. `medical-service-bot.yml` — importable Chatflow DSL  

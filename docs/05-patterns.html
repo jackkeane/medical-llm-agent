@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chapter 5 · Patterns — Chatbots, visualized</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="wrap">
+
+<header class="site-head">
+  <a class="brand" href="index.html">Chatbots, visualized <span>· medical 7B case study</span></a>
+  <nav class="site-nav">
+    <a href="index.html">Overview</a>
+    <a href="01-serving.html">1 · Serving</a>
+    <a href="02-intent.html">2 · Intent</a>
+    <a href="03-langgraph.html">3 · LangGraph</a>
+    <a href="04-dify.html">4 · Dify</a>
+    <a href="05-patterns.html" aria-current="page">5 · Patterns</a>
+    <button class="theme-toggle" type="button" aria-label="Switch to dark mode">Dark mode</button>
+  </nav>
+</header>
+
+<p class="kicker">Chapter 5</p>
+<h1>Two frameworks, one pattern — and everything that broke</h1>
+<p class="lede">The same bot was built twice on purpose. What survived the change of medium is
+the actual lesson: <strong>intent recognition, three narrow policies, and a safe default</strong>
+are architecture, not framework features. This closing chapter compares what each framework
+buys, collects every failure from the series into one honest table, and draws the limits of
+what these two working bots do <em>not</em> prove.</p>
+
+<div class="tiles">
+  <div class="tile">
+    <div class="label">Shared pattern</div>
+    <div class="value">1</div>
+    <div class="sub">classify → route → policy</div>
+  </div>
+  <div class="tile">
+    <div class="label">Bugs worth keeping</div>
+    <div class="value">5</div>
+    <div class="sub">each one a transferable lesson</div>
+  </div>
+  <div class="tile">
+    <div class="label">Verified behaviors</div>
+    <div class="value">7</div>
+    <div class="sub">4 LangGraph + 3 Dify smoke cases</div>
+  </div>
+  <div class="tile">
+    <div class="label">Python for the bot</div>
+    <div class="value">~340 <small>vs 0</small></div>
+    <div class="sub">lines, LangGraph vs Dify</div>
+  </div>
+</div>
+
+<h2>Choosing between them</h2>
+<p>Neither build "won" — they optimize different constraints, and the comparison only became
+concrete by building both:</p>
+
+<table class="data">
+  <tr><th>Concern</th><th>LangGraph</th><th>Dify</th></tr>
+  <tr><td>Getting to first reply</td><td>hours — code, prompts, CLI by hand</td><td>minutes after platform setup — but the platform is a 10-container Docker stack</td></tr>
+  <tr><td>Control depth</td><td>full: parser fallbacks, stream filtering, custom state</td><td>what the node exposes; the classifier's JSON contract is not yours to change</td></tr>
+  <tr><td>Human handoff</td><td><code>interrupt()</code> — a real pause an operator resumes</td><td>fixed message; actual escalation needs external wiring</td></tr>
+  <tr><td>Testability</td><td>asserts on <em>internal</em> state: intent, interrupts, memory</td><td>black-box only — inputs and answers over the API</td></tr>
+  <tr><td>Ships with</td><td>whatever you build</td><td>web chat UI, API keys, logs, team access out of the box</td></tr>
+  <tr><td>Versionable artifact</td><td>Python — reviewable, diffable, unit-testable</td><td>one DSL YAML — diffable, but semantics live in the platform version</td></tr>
+  <tr><td>Best fit here</td><td>the bot whose logic you'll keep extending</td><td>the bot a non-programmer must be able to inspect and tweak</td></tr>
+</table>
+
+<div class="callout">
+<strong>The transferable rule.</strong> Design the pattern first — intents, policies, safe
+default, escalation path — in plain language, framework-free (that was Chapter 2). Then the
+framework choice becomes a question about <em>operations</em> (who maintains it, who needs to
+see it, where it runs), not about architecture. Both of this repo's bots came out
+behavior-identical because the pattern was fixed before either tool was opened.</div>
+
+<h2>The failure museum — five exhibits, all real</h2>
+<p>This series' habit is reporting what broke. Collected in one place, with the general rule
+each one teaches:</p>
+
+<table class="data">
+  <tr><th>#</th><th>What happened</th><th>Root cause</th><th>The transferable lesson</th></tr>
+  <tr><td>1</td><td>Every framework request → HTTP 400 (Ch. 1)</td><td>fine-tune's chat template raises on the system role</td><td>the model–framework boundary is a <em>template</em>; fix it once, server-side</td></tr>
+  <tr><td>2</td><td>Zero-shot classifier waved 4/10 medical questions through as small talk (Ch. 2)</td><td>no examples anchoring the label format or category boundary</td><td>a specialist model isn't automatically good at meta-tasks about its specialty</td></tr>
+  <tr><td>3</td><td>Classifier replied "no I am a chatbot." instead of a label (Ch. 2)</td><td>model slipped from labeling into answering</td><td>parse defensively and pick which way the parser fails — the fallback is a safety policy</td></tr>
+  <tr><td>4</td><td>Imported Dify app had no model bound to any node (Ch. 4)</td><td>legacy short provider key vs pluginized ID</td><td>low-code platforms have versioned internals; pin and verify, don't assume</td></tr>
+  <tr><td>5</td><td>Medical questions → HTTP 400 from the classifier node (Ch. 4)</td><td>100 tokens of echo-JSON under a 64-token cap</td><td>a visual node is still an LLM call with a format contract and a budget</td></tr>
+</table>
+
+<p>And one running observation rather than a bug: in both builds the 7B ignored exact-wording
+instructions (the disclaimer) in favor of its trained phrasing. Where wording is a hard
+requirement, enforce it in code after generation — prompts are suggestions to a small model.</p>
+
+<h2>The honest limits</h2>
+<div class="callout warn">
+<strong>What these two working bots do not prove.</strong>
+The intent eval is n=30 — direction-finding, not a benchmark. There is still <strong>no safety or
+hallucination evaluation</strong> — the flag raised in the compression walkthrough stands, and it
+matters <em>more</em> here, where a routing mistake sends a symptom to the small-talk persona.
+Prompt-injection resistance is weak by construction: Chapter 1's template folds "system" text
+into user content, so the model can't privilege operator instructions. The vLLM endpoint accepts
+any API key — fine on localhost, unacceptable beyond it. The human handoff stops at the pause:
+no ticketing, paging, or operator queue exists. And everything ran on one machine — a WSL2 box
+with a single consumer GPU. These are teaching builds with real measurements, not a production
+deployment.</div>
+
+<h2>What to try next</h2>
+<ul>
+  <li><strong>Scale the intent eval</strong> from 30 to a few hundred messages (include
+  adversarial phrasings) before trusting the classifier further.</li>
+  <li><strong>Split-brain routing:</strong> bind only the classifier to a stronger general
+  model, keeping the medical 7B for answers — routing quality and answering quality are separate
+  budgets. (Dify makes this a dropdown change per node.)</li>
+  <li><strong>Ground the general branch:</strong> a small RAG index of real clinic documents
+  (hours, insurance, directions) so front-desk answers stop being improvised.</li>
+  <li><strong>Finish the handoff:</strong> wire the interrupt payload / handoff branch to
+  something real — a queue, a webhook, an on-call notification.</li>
+  <li><strong>Post-generation compliance:</strong> append the exact disclaimer in code and add a
+  test asserting it verbatim, closing the disobedience gap for good.</li>
+</ul>
+
+<h2>The series, complete</h2>
+<p>Three repos now tell one continuous story, each walkthrough standing on the previous one's
+artifact: <a href="../../medical-llm/docs/index.html">Finetuning, visualized</a> turned a base
+model into a medical specialist; <a href="../../medical-llm-pdq/docs/index.html">Compression,
+visualized</a> shrank it 72% and put it behind a real API; and these pages turned that API into
+two service chatbots that know when <em>not</em> to answer. (Links work when the repos sit side
+by side.) From raw training data to a bot that says "let me get you a human" — every claim
+measured, every failure kept.</p>
+
+<h2>Where these facts come from</h2>
+<ul>
+  <li>the comparison table condenses <code>langgraph-bot/</code> and <code>dify-bot/</code> as
+      built and verified in Chapters 3–4</li>
+  <li>the failure museum cites each chapter's primary sources: the serving template, the eval
+      reports, the DSL, and both smoke tests</li>
+  <li><code>reports/intent_eval.json</code> — the eval whose limits are stated above</li>
+</ul>
+
+<div class="pager">
+  <a href="04-dify.html"><span class="dir">← Previous</span> Chapter 4 · Dify</a>
+  <a class="next" href="index.html"><span class="dir">Back to</span> Overview</a>
+</div>
+
+<script src="assets/charts.js"></script>
+</div>
+</body>
+</html>

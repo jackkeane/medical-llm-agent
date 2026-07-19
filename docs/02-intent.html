@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chapter 2 · Intent recognition — Chatbots, visualized</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="wrap">
+
+<header class="site-head">
+  <a class="brand" href="index.html">Chatbots, visualized <span>· medical 7B case study</span></a>
+  <nav class="site-nav">
+    <a href="index.html">Overview</a>
+    <a href="01-serving.html">1 · Serving</a>
+    <a href="02-intent.html" aria-current="page">2 · Intent</a>
+    <a href="03-langgraph.html">3 · LangGraph</a>
+    <a href="04-dify.html">4 · Dify</a>
+    <a href="05-patterns.html">5 · Patterns</a>
+    <button class="theme-toggle" type="button" aria-label="Switch to dark mode">Dark mode</button>
+  </nav>
+</header>
+
+<p class="kicker">Chapter 2</p>
+<h1>Intent recognition: route first, answer second</h1>
+<p class="lede">Both bots in this walkthrough share one structural decision: before any reply is
+drafted, a dedicated LLM call labels the message <strong>MEDICAL</strong>,
+<strong>GENERAL</strong>, or <strong>HANDOFF</strong>, and everything downstream branches on
+that label. This chapter explains why that step exists, then measures the design choice inside
+it — with a 30-message ablation against the live endpoint in which the <em>only</em> variable
+is six example lines in the prompt.</p>
+
+<div class="tiles">
+  <div class="tile">
+    <div class="label">Few-shot accuracy</div>
+    <div class="value">28<small>/30</small></div>
+    <div class="sub"><span class="delta-good">+2</span> vs zero-shot overall</div>
+  </div>
+  <div class="tile">
+    <div class="label">Where the gap lives</div>
+    <div class="value">6→9<small>/10</small></div>
+    <div class="sub">medical questions, zero→few-shot</div>
+  </div>
+  <div class="tile">
+    <div class="label">Cost per turn</div>
+    <div class="value">0.039<small> s</small></div>
+    <div class="sub">mean classifier call, measured</div>
+  </div>
+  <div class="tile">
+    <div class="label">Output budget</div>
+    <div class="value">1<small> word</small></div>
+    <div class="sub">cap: 8 in the eval, 16 in the bot</div>
+  </div>
+</div>
+
+<h2>Why a specialist model needs a receptionist</h2>
+<p>This model was finetuned to answer medical questions with "yes/no/maybe + rationale." Point
+it at a service desk unrouted and that reflex misfires in both directions: "hi there!" gets a
+clinical lecture, and — worse — "I want to talk to a human" gets <em>answered</em> instead of
+escalated. Routing lets one model wear three narrow policies instead of one leaky one:</p>
+<ul>
+  <li><strong>MEDICAL</strong> → concise answer, plain-language rationale, mandatory
+  not-medical-advice disclaimer;</li>
+  <li><strong>GENERAL</strong> → friendly front-desk persona, no clinical claims allowed;</li>
+  <li><strong>HANDOFF</strong> → no generation at all — the conversation is escalated to a
+  person.</li>
+</ul>
+<p>The classifier itself is the same served model in a tighter costume: temperature 0, sixteen
+tokens of output budget, a prompt demanding EXACTLY ONE WORD, and a parser that strips, uppercases
+and prefix-matches whatever comes back.</p>
+
+<div class="callout">
+<strong>Fail open, but toward the safe branch.</strong> When the classifier's output parses to
+nothing (it happens — see below), the code defaults to <strong>MEDICAL</strong>, because that is
+the only branch that always carries a disclaimer and never chit-chats past a health question.
+A misrouted greeting gets an over-careful answer; a misrouted symptom never gets small talk.
+Choosing <em>which way</em> your parser fails is as much a design decision as the prompt.</div>
+
+<h2>The ablation: six example lines, measured</h2>
+<p>Thirty labeled messages a clinic desk actually sees — ten per intent — sent through the live
+endpoint twice. Both conditions get identical label definitions, rules, and parsing; the
+few-shot condition adds the six worked examples from <code>bot/prompts.py</code>. Greedy
+decoding, so every number here reproduces exactly. (One measurement caveat, disclosed: the
+eval caps classifier output at 8 tokens where the shipped bot allows 16 — both far above the
+one word requested, but they are not the identical config.)</p>
+
+<div class="fig">
+  <p class="fig-title">Accuracy by class: definitions alone vs definitions + 6 examples</p>
+  <p class="fig-sub">30 messages, 10 per class, live endpoint, greedy decoding</p>
+  <div class="legend">
+    <span class="key"><i class="swatch" style="background:var(--de-emphasis)"></i> Zero-shot</span>
+    <span class="key"><i class="swatch" style="background:var(--series-1)"></i> Few-shot</span>
+  </div>
+  <div class="plot" id="chart-ablation"></div>
+  <p class="note">General chat and handoff were nearly saturated in both conditions; the
+  <strong>medical class carried almost the entire gap</strong>. Two misses survive few-shot —
+  both dissected below.</p>
+  <details class="chart-table">
+    <summary>View as table</summary>
+    <table class="data">
+      <tr><th>Class</th><th>Zero-shot</th><th>Few-shot</th></tr>
+      <tr><td>Medical</td><td>6/10</td><td>9/10</td></tr>
+      <tr><td>General</td><td>10/10</td><td>10/10</td></tr>
+      <tr><td>Handoff</td><td>10/10</td><td>9/10</td></tr>
+      <tr><td><strong>Overall</strong></td><td><strong>26/30</strong></td><td><strong>28/30</strong></td></tr>
+    </table>
+  </details>
+</div>
+
+<h2>Reading the misses — every one of them</h2>
+<p>Aggregate accuracy hides the interesting part. All four zero-shot errors were the same error:
+a genuine medical question waved through as small talk.</p>
+
+<table class="data">
+  <tr><th>Condition</th><th>Message</th><th>Gold</th><th>Model said</th></tr>
+  <tr><td>zero-shot</td><td>"Do statins reduce the risk of heart attack…?"</td><td>MEDICAL</td><td><code>GENERAL</code></td></tr>
+  <tr><td>zero-shot</td><td>"My child has a fever of 39C, should I be worried?"</td><td>MEDICAL</td><td><code>GENERAL — no, your</code></td></tr>
+  <tr><td>zero-shot</td><td>"What are the side effects of amoxicillin?"</td><td>MEDICAL</td><td><code>GENERAL</code></td></tr>
+  <tr><td>zero-shot</td><td>"Do I need antibiotics for a sore throat?"</td><td>MEDICAL</td><td><code>GENERAL</code></td></tr>
+  <tr><td>few-shot</td><td>"What are the side effects of amoxicillin?"</td><td>MEDICAL</td><td><code>GENERAL</code></td></tr>
+  <tr><td>few-shot</td><td>"Could you put a real employee on this chat?"</td><td>HANDOFF</td><td><code>no I am a chatbot.</code></td></tr>
+</table>
+
+<p>Two lessons hide in that last row. First, the model didn't misclassify — it
+<strong>stopped classifying</strong> and answered the question, exactly the failure the one-word
+format exists to suppress; the parser found no label and fell back to MEDICAL. Second, note the
+counterintuitive zero-shot pattern: the <em>medical specialist</em> under-labels medical
+questions. A model's finetuning bias doesn't automatically transfer to a meta-task
+<em>about</em> its specialty. The six examples don't teach it medicine — they anchor the output
+format and pull the category boundary to where the examples sit.</p>
+
+<div class="callout warn">
+<strong>30 messages is a smoke-scale eval, not a benchmark.</strong> A 2-point overall gap on
+n=30 is fragile on its own; the reason to trust the direction is the <em>error structure</em> —
+all four zero-shot misses are one failure mode, and it's the mode the examples target. Also
+honest: few-shot <em>lost</em> a handoff that zero-shot got right. Prompting is trade-offs, not
+monotonic improvement. Scale the dataset before quoting these numbers anywhere serious.</div>
+
+<h2>What routing costs: almost nothing</h2>
+<p>An extra LLM call per turn sounds expensive. Measured, it isn't: the classifier emits one
+word from a compact prompt, so its share of the turn is small even against this model's terse
+answers:</p>
+
+<div class="fig">
+  <p class="fig-title">One turn's LLM time, classify + answer</p>
+  <p class="fig-sub">Mean seconds per call over the eval run, medical path (the slowest route)</p>
+  <div class="legend">
+    <span class="key"><i class="swatch" style="background:var(--series-1)"></i> Intent classification · 0.039 s</span>
+    <span class="key"><i class="swatch" style="background:var(--de-emphasis)"></i> Answer generation · 0.222 s</span>
+  </div>
+  <div class="plot" id="chart-budget"></div>
+  <p class="note">0.039 s to route, 0.222 s to answer — the receptionist costs ~15% of a turn
+  that ends in a short answer, and proportionally less as answers get longer. The handoff route
+  is even cheaper: after classification it generates nothing.</p>
+  <details class="chart-table">
+    <summary>View as table</summary>
+    <table class="data">
+      <tr><th>Call</th><th>Mean latency</th><th>Output cap</th></tr>
+      <tr><td>Intent classification</td><td>0.039 s</td><td>8 tokens in this eval (the shipped bot allows 16)</td></tr>
+      <tr><td>Medical answer</td><td>0.222 s</td><td>256 tokens</td></tr>
+    </table>
+  </details>
+</div>
+
+<h2>The same idea, twice</h2>
+<p>Everything in this chapter is framework-independent — which is exactly why the next two
+chapters can build the same bot twice. In LangGraph the classifier becomes a <em>graph node</em>
+whose output drives conditional edges; in Dify it becomes a <em>Question Classifier box</em>
+whose classes are wired to branches on a canvas. Same model, same three labels, same
+fail-safe instinct; different skin.</p>
+
+<h2>Where these numbers come from</h2>
+<ul>
+  <li><code>eval_intent_prompting.py</code> — the 30-message dataset, both prompt conditions,
+      the latency measurements; run it yourself against the live server</li>
+  <li><code>reports/intent_eval.json</code> / <code>.md</code> — per-class accuracy, full
+      confusion matrices, every miss with the model's raw output</li>
+  <li><code>langgraph-bot/bot/prompts.py</code> — the classifier prompt whose six examples are
+      the ablated variable</li>
+</ul>
+
+<div class="pager">
+  <a href="01-serving.html"><span class="dir">← Previous</span> Chapter 1 · Serving</a>
+  <a class="next" href="03-langgraph.html"><span class="dir">Next →</span> Chapter 3 · LangGraph</a>
+</div>
+
+<script src="assets/charts.js"></script>
+<script>
+FT.barChart(document.getElementById("chart-ablation").closest(".fig"), {
+  ariaLabel: "Bar chart comparing zero-shot and few-shot accuracy per class: medical 6 of 10 versus 9 of 10, general 10 of 10 in both, handoff 10 of 10 versus 9 of 10, overall 26 of 30 versus 28 of 30",
+  max: 100, labelWidth: 175,
+  bars: [
+    { name: "Medical · zero-shot", value: 60, label: "6/10", color: "var(--de-emphasis)", tip: "4 misses, all labeled GENERAL" },
+    { name: "Medical · few-shot", value: 90, label: "9/10", color: "var(--series-1)", tip: "1 miss: amoxicillin side effects" },
+    { name: "General · zero-shot", value: 100, label: "10/10", color: "var(--de-emphasis)", tip: "no misses" },
+    { name: "General · few-shot", value: 100, label: "10/10", color: "var(--series-1)", tip: "no misses" },
+    { name: "Handoff · zero-shot", value: 100, label: "10/10", color: "var(--de-emphasis)", tip: "no misses" },
+    { name: "Handoff · few-shot", value: 90, label: "9/10", color: "var(--series-1)", tip: "1 miss: model answered instead of labeling" }
+  ]
+});
+FT.stackedBar(document.getElementById("chart-budget").closest(".fig"), {
+  title: "One turn (medical route)",
+  ariaLabel: "Stacked bar: of one turn's LLM time, intent classification takes 0.039 seconds and the medical answer takes 0.222 seconds",
+  segments: [
+    { name: "classify", value: 0.039, label: "0.039 s", tipValue: "0.039 s mean", color: "var(--series-1)" },
+    { name: "answer", value: 0.222, label: "answer · 0.22 s", tipValue: "0.222 s mean", color: "var(--de-emphasis)", ink: "var(--text-primary)" }
+  ]
+});
+</script>
+</div>
+</body>
+</html>

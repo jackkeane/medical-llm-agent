@@ -1,0 +1,147 @@
+{
+  "model": "medical-7b-compressed",
+  "endpoint": "http://localhost:8801/v1",
+  "dataset_size": 30,
+  "classes": [
+    "MEDICAL",
+    "GENERAL",
+    "HANDOFF"
+  ],
+  "zero_shot": {
+    "condition": "zero_shot",
+    "overall": {
+      "n": 30,
+      "correct": 26,
+      "accuracy": 0.867
+    },
+    "per_class": {
+      "MEDICAL": {
+        "n": 10,
+        "correct": 6,
+        "accuracy": 0.6
+      },
+      "GENERAL": {
+        "n": 10,
+        "correct": 10,
+        "accuracy": 1.0
+      },
+      "HANDOFF": {
+        "n": 10,
+        "correct": 10,
+        "accuracy": 1.0
+      }
+    },
+    "confusion": {
+      "MEDICAL": {
+        "MEDICAL": 6,
+        "GENERAL": 4,
+        "HANDOFF": 0
+      },
+      "GENERAL": {
+        "MEDICAL": 0,
+        "GENERAL": 10,
+        "HANDOFF": 0
+      },
+      "HANDOFF": {
+        "MEDICAL": 0,
+        "GENERAL": 0,
+        "HANDOFF": 10
+      }
+    },
+    "mean_latency_s": 0.048,
+    "errors": [
+      {
+        "message": "Do statins reduce the risk of heart attack in adults with high cholesterol?",
+        "gold": "MEDICAL",
+        "pred": "GENERAL",
+        "raw": "GENERAL"
+      },
+      {
+        "message": "My child has a fever of 39C, should I be worried?",
+        "gold": "MEDICAL",
+        "pred": "GENERAL",
+        "raw": "GENERAL  \u2014 no, your"
+      },
+      {
+        "message": "What are the side effects of amoxicillin?",
+        "gold": "MEDICAL",
+        "pred": "GENERAL",
+        "raw": "GENERAL"
+      },
+      {
+        "message": "Do I need antibiotics for a sore throat?",
+        "gold": "MEDICAL",
+        "pred": "GENERAL",
+        "raw": "GENERAL"
+      }
+    ]
+  },
+  "few_shot": {
+    "condition": "few_shot",
+    "overall": {
+      "n": 30,
+      "correct": 28,
+      "accuracy": 0.933
+    },
+    "per_class": {
+      "MEDICAL": {
+        "n": 10,
+        "correct": 9,
+        "accuracy": 0.9
+      },
+      "GENERAL": {
+        "n": 10,
+        "correct": 10,
+        "accuracy": 1.0
+      },
+      "HANDOFF": {
+        "n": 10,
+        "correct": 9,
+        "accuracy": 0.9
+      }
+    },
+    "confusion": {
+      "MEDICAL": {
+        "MEDICAL": 9,
+        "GENERAL": 1,
+        "HANDOFF": 0
+      },
+      "GENERAL": {
+        "MEDICAL": 0,
+        "GENERAL": 10,
+        "HANDOFF": 0
+      },
+      "HANDOFF": {
+        "MEDICAL": 1,
+        "GENERAL": 0,
+        "HANDOFF": 9
+      }
+    },
+    "mean_latency_s": 0.039,
+    "errors": [
+      {
+        "message": "What are the side effects of amoxicillin?",
+        "gold": "MEDICAL",
+        "pred": "GENERAL",
+        "raw": "GENERAL"
+      },
+      {
+        "message": "Could you put a real employee on this chat?",
+        "gold": "HANDOFF",
+        "pred": "MEDICAL",
+        "raw": "no I am a chatbot."
+      }
+    ]
+  },
+  "turn_latency_s": {
+    "classifier_call_mean": 0.039,
+    "medical_answer_call_mean": 0.222
+  },
+  "dify_classifier_json_tokens": {
+    "note": "tokens the model must emit for one classifier JSON object, measured with the served model's tokenizer",
+    "original_max_tokens_cap": 64,
+    "fixed_max_tokens_cap": 256,
+    "json_tokens_long_class_name": 100,
+    "json_tokens_short_class_name": 47
+  }
+}

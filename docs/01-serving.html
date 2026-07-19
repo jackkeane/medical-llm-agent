@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chapter 1 · Serving — Chatbots, visualized</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="wrap">
+
+<header class="site-head">
+  <a class="brand" href="index.html">Chatbots, visualized <span>· medical 7B case study</span></a>
+  <nav class="site-nav">
+    <a href="index.html">Overview</a>
+    <a href="01-serving.html" aria-current="page">1 · Serving</a>
+    <a href="02-intent.html">2 · Intent</a>
+    <a href="03-langgraph.html">3 · LangGraph</a>
+    <a href="04-dify.html">4 · Dify</a>
+    <a href="05-patterns.html">5 · Patterns</a>
+    <button class="theme-toggle" type="button" aria-label="Switch to dark mode">Dark mode</button>
+  </nav>
+</header>
+
+<p class="kicker">Chapter 1</p>
+<h1>The endpoint isn't a chatbot yet</h1>
+<p class="lede">The compression walkthrough ended with a model behind an OpenAI-compatible API.
+That sounds like "done" — every chatbot framework speaks that API. But the very first framework
+request failed, on a detail most tutorials never mention: the fine-tune's
+<strong>chat template</strong> refuses the <strong>system role</strong> that LangGraph and Dify
+both build their prompting on. This chapter is about the thin, load-bearing layer between "the
+model serves" and "a framework can talk to it."</p>
+
+<div class="tiles">
+  <div class="tile">
+    <div class="label">The problem</div>
+    <div class="value">400</div>
+    <div class="sub">any request with a system message</div>
+  </div>
+  <div class="tile">
+    <div class="label">The fix</div>
+    <div class="value">1<small> file</small></div>
+    <div class="sub">a 21-line Jinja chat template</div>
+  </div>
+  <div class="tile">
+    <div class="label">Model served</div>
+    <div class="value">3.88<small> GiB</small></div>
+    <div class="sub">AWQ weights on GPU · medical-7b-compressed</div>
+  </div>
+  <div class="tile">
+    <div class="label">Context window</div>
+    <div class="value">4,096<small> tok</small></div>
+    <div class="sub">shared by prompt + history + answer</div>
+  </div>
+</div>
+
+<h2>What a chat template actually is</h2>
+<p>An LLM doesn't see "messages." It sees one long string of tokens. The <em>chat template</em>
+is a small Jinja program, shipped with the model, that flattens a structured conversation —
+system instructions, user turns, assistant turns — into exactly the string format the model was
+trained on. Get it right and the model behaves; get it wrong and the model still answers, just
+noticeably worse, because it's reading a dialect it never saw in training.</p>
+
+<div class="card" style="overflow-x:auto; padding:16px 8px;">
+  <svg viewBox="0 0 860 150" width="860" height="150" role="img"
+       aria-label="Diagram: a structured message list of system, user, and assistant turns passes through the chat template and becomes one flat prompt string in Mistral INST format, which the model consumes">
+    <defs>
+      <marker id="arrT" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M0,0 L8,4 L0,8 Z" fill="var(--baseline)"/>
+      </marker>
+    </defs>
+    <g font-family="system-ui,sans-serif">
+      <rect x="8" y="22" width="230" height="106" rx="9" fill="var(--surface)" stroke="var(--border)"/>
+      <text x="123" y="44" text-anchor="middle" font-size="12.5" font-weight="650" fill="var(--text-primary)">Structured messages</text>
+      <text x="123" y="66" text-anchor="middle" font-size="11" fill="var(--text-secondary)">{role: system, "you are…"}</text>
+      <text x="123" y="84" text-anchor="middle" font-size="11" fill="var(--text-secondary)">{role: user, "hi there"}</text>
+      <text x="123" y="102" text-anchor="middle" font-size="11" fill="var(--text-secondary)">{role: assistant, "hello!"}</text>
+      <line x1="240" y1="75" x2="278" y2="75" stroke="var(--baseline)" stroke-width="1.5" marker-end="url(#arrT)"/>
+      <rect x="280" y="40" width="180" height="70" rx="9" fill="var(--accent-wash)" stroke="var(--series-1)" stroke-width="1.1"/>
+      <text x="370" y="70" text-anchor="middle" font-size="12.5" font-weight="650" fill="var(--text-primary)">Chat template</text>
+      <text x="370" y="90" text-anchor="middle" font-size="11" fill="var(--text-secondary)">Jinja · ships with model</text>
+      <line x1="462" y1="75" x2="500" y2="75" stroke="var(--baseline)" stroke-width="1.5" marker-end="url(#arrT)"/>
+      <rect x="502" y="22" width="350" height="106" rx="9" fill="var(--surface)" stroke="var(--border)"/>
+      <text x="677" y="46" text-anchor="middle" font-size="12.5" font-weight="650" fill="var(--text-primary)">One flat prompt string</text>
+      <text x="677" y="72" text-anchor="middle" font-size="11.5" font-family="ui-monospace,monospace" fill="var(--text-secondary)">&lt;s&gt;[INST] you are… hi there [/INST]</text>
+      <text x="677" y="92" text-anchor="middle" font-size="11.5" font-family="ui-monospace,monospace" fill="var(--text-secondary)">hello!&lt;/s&gt; [INST] … [/INST]</text>
+      <text x="677" y="114" text-anchor="middle" font-size="11" fill="var(--text-muted)">what the model actually reads</text>
+    </g>
+  </svg>
+</div>
+
+<h2>The failure: a template with opinions</h2>
+<p>This model is a Mistral-7B fine-tune, and it ships the strict Mistral template. Two lines of
+that template matter here — it enforces perfect user/assistant alternation, and it
+<em>raises an exception</em> for any other role:</p>
+
+<pre><code><span class="c"># from the artifact's own chat_template.jinja — abridged</span>
+{% if (message['role'] == 'user') != (loop.index0 % 2 == 0) %}
+    {{ <span class="hl">raise_exception</span>('Conversation roles must alternate user/assistant/…') }}
+{% endif %}
+…
+{% else %}
+    {{ <span class="hl">raise_exception</span>('Only user and assistant roles are supported!') }}
+{% endif %}</code></pre>
+
+<p>Frameworks, meanwhile, put the bot's persona, rules, and safety text in a
+<strong>system message</strong> — it's the first thing LangGraph's <code>SystemMessage</code> or
+a Dify prompt block sends. vLLM renders the template server-side, the template throws, and the
+client gets HTTP 400 before the model computes a single token. Nothing is wrong with the model;
+the <em>translation layer</em> rejects the conversation shape.</p>
+
+<h2>The fix: fold, don't fight</h2>
+<p>The model never saw system messages in training, so inventing a new format for them would
+hurt. The standard Mistral workaround: <strong>fold the system text into the first user
+turn</strong>, inside the <code>[INST]</code> block the model already understands. The serving
+layer in this repo overrides the template with a 21-line variant:</p>
+
+<pre><code><span class="c"># serving/chat_template_system.jinja — the folding rule</span>
+{%- if m['role'] == 'user' -%}
+  {%- if ns.first_user -%}
+    {{- '[INST] ' + <span class="hl">ns.system + m['content']</span> + ' [/INST]' -}}   <span class="c"># system rides along</span>
+    {%- set ns.first_user = false -%}
+  {%- else -%}
+    {{- '[INST] ' + m['content'] + ' [/INST]' -}}
+  {%- endif -%}</code></pre>
+
+<pre><code><span class="c"># serving/serve_vllm.sh — same launch as the compression walkthrough, plus one flag</span>
+vllm serve "$MODEL_DIR" \
+    <span class="k">--served-model-name</span> medical-7b-compressed \
+    <span class="k">--port</span> 8801 <span class="k">--max-model-len</span> 4096 \
+    <span class="k">--chat-template</span> serving/chat_template_system.jinja</code></pre>
+
+<p>Verified against the live server before anything else was built: a system + user request that
+previously 400'd now answers in character ("I am fine, thank you. How can I assist you today?"),
+and multi-turn history renders cleanly. Every request from both chatbots — and every measurement
+in the rest of this walkthrough — flows through this template.</p>
+
+<div class="callout">
+<strong>Why not just avoid system messages?</strong> You could prefix instructions into every
+user message by hand — but then <em>both</em> frameworks need custom prompting code, and every
+future client inherits the quirk. Fixing it once at the serving layer means LangGraph,
+Dify, and any OpenAI-style client work unmodified. Rule of thumb: adapt the server to the
+ecosystem, not every client to the model.</div>
+
+<div class="callout warn">
+<strong>A quiet trade-off worth knowing.</strong> Folding puts the system text inside the
+<em>user's</em> first message, so the model can't distinguish operator instructions from user
+text the way natively system-trained models do. For a clinic bot with short, fixed personas
+that's acceptable — but it's part of why prompt-injection resistance is weak in small
+fine-tunes, and Chapter 5 lists it among the honest limits.</div>
+
+<h2>What the bots inherit</h2>
+<p>With the template in place, the serving contract both chapters build on is small and stable:</p>
+<table class="data">
+  <tr><th>Property</th><th>Value</th><th>Why it matters downstream</th></tr>
+  <tr><td>Base URL</td><td><code>http://localhost:8801/v1</code></td><td>LangGraph connects directly; Dify's containers use <code>host.docker.internal</code></td></tr>
+  <tr><td>Model name</td><td><code>medical-7b-compressed</code></td><td>what every client asks for</td></tr>
+  <tr><td>System role</td><td>accepted (folded)</td><td>personas and rules work per framework defaults</td></tr>
+  <tr><td>Context</td><td>4,096 tokens</td><td>prompts stay compact; answers capped at 256</td></tr>
+  <tr><td>API key</td><td>any string</td><td>vLLM doesn't validate — fine on localhost, a real gap beyond it</td></tr>
+</table>
+
+<h2>Where these facts come from</h2>
+<ul>
+  <li><code>serving/chat_template_system.jinja</code> and <code>serving/serve_vllm.sh</code> —
+      the two files this chapter is about</li>
+  <li>the artifact's own <code>chat_template.jinja</code> (in the compression repo's
+      <code>artifacts/awq-w4a16-stage3/</code>) — the strict template quoted above</li>
+  <li>live checks against the running server: the system-role 400 before, the in-character
+      answer after</li>
+</ul>
+
+<div class="pager">
+  <a href="index.html"><span class="dir">← Back to</span> Overview</a>
+  <a class="next" href="02-intent.html"><span class="dir">Next →</span> Chapter 2 · Intent recognition</a>
+</div>
+
+<script src="assets/charts.js"></script>
+</div>
+</body>
+</html>

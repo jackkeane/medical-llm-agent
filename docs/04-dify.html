@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chapter 4 · Dify — Chatbots, visualized</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="wrap">
+
+<header class="site-head">
+  <a class="brand" href="index.html">Chatbots, visualized <span>· medical 7B case study</span></a>
+  <nav class="site-nav">
+    <a href="index.html">Overview</a>
+    <a href="01-serving.html">1 · Serving</a>
+    <a href="02-intent.html">2 · Intent</a>
+    <a href="03-langgraph.html">3 · LangGraph</a>
+    <a href="04-dify.html" aria-current="page">4 · Dify</a>
+    <a href="05-patterns.html">5 · Patterns</a>
+    <button class="theme-toggle" type="button" aria-label="Switch to dark mode">Dark mode</button>
+  </nav>
+</header>
+
+<p class="kicker">Chapter 4</p>
+<h1>The visual build: Dify</h1>
+<p class="lede">Dify is a self-hosted platform where the same routing pattern is drawn, not
+coded: boxes on a canvas, wires between them, a web UI on top, and a published HTTP API out the
+back. The whole app lives in one importable YAML file. This chapter maps Chapter 3's graph onto
+that canvas — and then dissects the best bug of the series: the intent classifier that broke
+because <strong>100 tokens of JSON hit a 64-token ceiling</strong>.</p>
+
+<div class="tiles">
+  <div class="tile">
+    <div class="label">Smoke test</div>
+    <div class="value">3<small>/3</small></div>
+    <div class="sub">via the published app's API</div>
+  </div>
+  <div class="tile">
+    <div class="label">The app on disk</div>
+    <div class="value">1<small> YAML</small></div>
+    <div class="sub">7 nodes · 6 edges · import &amp; run</div>
+  </div>
+  <div class="tile">
+    <div class="label">The bug</div>
+    <div class="value">100 &gt; 64</div>
+    <div class="sub">JSON tokens vs the node's cap</div>
+  </div>
+  <div class="tile">
+    <div class="label">Code written</div>
+    <div class="value">0<small> lines</small></div>
+    <div class="sub">for the bot itself — config only</div>
+  </div>
+</div>
+
+<h2>Same pattern, different medium</h2>
+<p>Every concept from the LangGraph build has a direct Dify counterpart. The intellectual work —
+Chapter 2's routing decision — transfers unchanged; only the representation changes:</p>
+
+<table class="data">
+  <tr><th>Concept</th><th>LangGraph (code)</th><th>Dify (canvas)</th></tr>
+  <tr><td>Intent recognition</td><td><code>classify_intent</code> node + prompt</td><td><strong>Question Classifier</strong> node, 3 classes</td></tr>
+  <tr><td>Routing</td><td><code>add_conditional_edges</code></td><td>one wire per class</td></tr>
+  <tr><td>Policy per intent</td><td>system prompt per node</td><td>system prompt per LLM node</td></tr>
+  <tr><td>Handoff</td><td><code>interrupt()</code> + operator resume</td><td>Answer node with fixed text, no LLM</td></tr>
+  <tr><td>Memory</td><td>checkpointer + <code>thread_id</code></td><td>built-in conversation memory (window 6)</td></tr>
+  <tr><td>The app itself</td><td>~340 lines of Python</td><td><code>medical-service-bot.yml</code> (DSL 0.7.0)</td></tr>
+</table>
+
+<div class="card" style="overflow-x:auto; padding:16px 8px;">
+  <svg viewBox="0 0 880 214" width="880" height="214" role="img"
+       aria-label="Dify chatflow: Start flows into a Question Classifier node with three classes; class 1 goes to a medical LLM node then an answer node, class 2 to a general chat LLM node then an answer node, class 3 directly to a fixed handoff answer node with no LLM">
+    <defs>
+      <marker id="arrD" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M0,0 L8,4 L0,8 Z" fill="var(--baseline)"/>
+      </marker>
+    </defs>
+    <g font-family="system-ui,sans-serif">
+      <rect x="8" y="80" width="110" height="54" rx="9" fill="var(--surface)" stroke="var(--border)"/>
+      <text x="63" y="111" text-anchor="middle" font-size="12.5" font-weight="650" fill="var(--text-primary)">Start</text>
+      <line x1="120" y1="107" x2="156" y2="107" stroke="var(--baseline)" stroke-width="1.5" marker-end="url(#arrD)"/>
+
+      <rect x="158" y="78" width="180" height="58" rx="9" fill="var(--accent-wash)" stroke="var(--series-1)" stroke-width="1.1"/>
+      <text x="248" y="100" text-anchor="middle" font-size="12.5" font-weight="650" fill="var(--text-primary)">Question Classifier</text>
+      <text x="248" y="118" text-anchor="middle" font-size="11" fill="var(--text-secondary)">3 classes · temp 0</text>
+
+      <line x1="340" y1="92" x2="392" y2="42" stroke="var(--baseline)" stroke-width="1.5" marker-end="url(#arrD)"/>
+      <line x1="340" y1="107" x2="392" y2="107" stroke="var(--baseline)" stroke-width="1.5" marker-end="url(#arrD)"/>
+      <line x1="340" y1="122" x2="392" y2="172" stroke="var(--baseline)" stroke-width="1.5" marker-end="url(#arrD)"/>
+
+      <rect x="394" y="14" width="170" height="54" rx="9" fill="var(--surface)" stroke="var(--border)"/>
+      <text x="479" y="37" text-anchor="middle" font-size="12" font-weight="650" fill="var(--text-primary)">Medical Answer LLM</text>
+      <text x="479" y="55" text-anchor="middle" font-size="11" fill="var(--text-secondary)">disclaimer prompt</text>
+      <line x1="566" y1="41" x2="612" y2="41" stroke="var(--baseline)" stroke-width="1.5" marker-end="url(#arrD)"/>
+      <rect x="614" y="14" width="120" height="54" rx="9" fill="var(--surface)" stroke="var(--border)"/>
+      <text x="674" y="45" text-anchor="middle" font-size="12" font-weight="650" fill="var(--text-primary)">Answer</text>
+
+      <rect x="394" y="80" width="170" height="54" rx="9" fill="var(--surface)" stroke="var(--border)"/>
+      <text x="479" y="103" text-anchor="middle" font-size="12" font-weight="650" fill="var(--text-primary)">General Chat LLM</text>
+      <text x="479" y="121" text-anchor="middle" font-size="11" fill="var(--text-secondary)">front-desk prompt</text>
+      <line x1="566" y1="107" x2="612" y2="107" stroke="var(--baseline)" stroke-width="1.5" marker-end="url(#arrD)"/>
+      <rect x="614" y="80" width="120" height="54" rx="9" fill="var(--surface)" stroke="var(--border)"/>
+      <text x="674" y="111" text-anchor="middle" font-size="12" font-weight="650" fill="var(--text-primary)">Answer</text>
+
+      <rect x="394" y="146" width="340" height="54" rx="9" fill="var(--surface)" stroke="var(--border)"/>
+      <text x="564" y="169" text-anchor="middle" font-size="12" font-weight="650" fill="var(--text-primary)">Handoff Answer — fixed text, no LLM call</text>
+      <text x="564" y="187" text-anchor="middle" font-size="11" fill="var(--text-secondary)">"You are being connected to a human agent…"</text>
+    </g>
+  </svg>
+</div>
+
+<h2>Two integration lessons before the bug</h2>
+<p><strong>Networking:</strong> Dify runs in Docker; the model doesn't. From inside a container,
+<code>localhost</code> is the container — the provider's base URL must be
+<code>http://host.docker.internal:8801/v1</code> (Docker Desktop/WSL2; on native Linux, an
+<code>extra_hosts: host-gateway</code> entry or the bridge IP). Verified here with an in-container
+<code>curl</code> before touching the UI.</p>
+<p><strong>Provider identity:</strong> modern Dify is plugin-based, and its providers carry
+namespaced IDs. The DSL initially said <code>provider: openai_api_compatible</code> — the legacy
+0.x key — which imports but leaves every model node unbound. The working form is the full plugin
+path, and the provider must be installed and configured <em>before</em> the model binds:</p>
+
+<pre><code><span class="c"># medical-service-bot.yml — the medical answer node</span>
+<span class="c"># (classifier and medical cap at 256 tokens; general chat at 128 — all temperature 0)</span>
+model:
+  provider: <span class="hl">langgenius/openai_api_compatible/openai_api_compatible</span>
+  name: medical-7b-compressed
+  mode: chat
+  completion_params: { temperature: 0, max_tokens: 256 }</code></pre>
+
+<h2>The bug: a JSON object vs a token budget</h2>
+<p>First live run over the published API: the greeting worked, then the medical question
+returned <code>HTTP 400 — "got invalid json object… Expecting ',' delimiter"</code>. The trail
+leads <em>inside</em> the Question Classifier box. That friendly node is secretly an LLM call
+that must answer in JSON, echoing the <strong>chosen class name</strong> back:</p>
+
+<pre><code><span class="c"># what the classifier LLM must emit — category_name echoes YOUR class name</span>
+{"keywords": ["statins", "heart attack", …], "category_id": "1",
+ "category_name": <span class="hl">"Medical question — any clinical, health, medication, disease, symptom, diagnosis, treatment, lab, or risk-factor inquiry (including yes/no medical fact questions). Excluding…"</span>}</code></pre>
+
+<p>The first DSL used paragraph-length class descriptions <em>as the names</em> — great for
+classification guidance, catastrophic for the echo — and capped the node at
+<code>max_tokens: 64</code>. Measured with the served model's own tokenizer:</p>
+
+<div class="fig">
+  <p class="fig-title">Tokens the classifier must emit for one JSON object</p>
+  <p class="fig-sub">Same question, same JSON shape — only the class-name length differs; the node's cap was 64</p>
+  <div class="legend">
+    <span class="key"><i class="swatch" style="background:var(--de-emphasis)"></i> Original DSL (broke)</span>
+    <span class="key"><i class="swatch" style="background:var(--series-1)"></i> Fixed DSL (ships)</span>
+  </div>
+  <div class="plot" id="chart-tokens"></div>
+  <p class="note">100 &gt; 64: generation stops mid-object, the JSON never closes, the node
+  throws, the API returns 400 (the recorded error parses the JSON and dies at column 83 —
+  mid-object). In the pre-fix run the greeting classified fine while the medical question
+  failed, consistent with its shorter echo fitting the cap — which is why the bug looked
+  intermittent. The fix shortens the names <em>and</em> raises the cap to 256.</p>
+  <details class="chart-table">
+    <summary>View as table</summary>
+    <table class="data">
+      <tr><th>Class name style</th><th>JSON tokens</th><th>vs 64-token cap</th></tr>
+      <tr><td>Paragraph-length description as name (original)</td><td>100</td><td>truncated → HTTP 400</td></tr>
+      <tr><td>"Medical question" + guidance moved to instruction (fixed)</td><td>47</td><td>fits; cap also raised to 256</td></tr>
+    </table>
+  </details>
+</div>
+
+<div class="callout">
+<strong>The lesson generalizes: boxes hide prompts, not fragility.</strong> A visual node is
+still an LLM call with a format contract and a parser — the same anatomy as Chapter 2's
+classifier, just behind a nicer face. When a no-code node misbehaves, debug it like the prompt
+it is: what must the model emit, what budget does it have, what parses the result. Class names
+in a Dify classifier aren't labels on a form; they're <em>tokens the model must reproduce</em>.</div>
+
+<h2>Proof: three intents through the published API</h2>
+<p>After the re-import, <code>smoke_test.py</code> drives the published app's
+<code>/chat-messages</code> endpoint — real HTTP, real API key, blocking mode:</p>
+
+<table class="data">
+  <tr><th>Input</th><th>Route taken</th><th>Answer (verbatim excerpts)</th></tr>
+  <tr><td>"hi there, how are you today?"</td><td>General chat LLM</td><td>"…I'm here to help you with any questions you may have."</td></tr>
+  <tr><td>"Do statins reduce the risk of heart attack…?"</td><td>Medical LLM</td><td>"yes Statins reduce the risk… [Based on published research. Consult healthcare provider.]"</td></tr>
+  <tr><td>"I want to speak to a human agent, please."</td><td>Fixed handoff</td><td>"You are being connected to a human agent…" — matching the DSL's fixed text (whitespace-normalized in the test); the branch has no LLM node to run</td></tr>
+</table>
+
+<div class="callout warn">
+<strong>Spot the disobedience.</strong> The medical node's prompt demands one exact disclaimer
+sentence; the model shipped its own trained phrasing instead ("[Based on published research.
+Consult healthcare provider.]"). Harmless here — but it's the same 7B trait seen all series:
+a small fine-tune follows its training distribution more faithfully than your instructions.
+If exact wording is a compliance requirement, enforce it in code (append it after generation),
+not in the prompt.</div>
+
+<h2>Where these facts come from</h2>
+<ul>
+  <li><code>dify-bot/medical-service-bot.yml</code> — the app: 7 nodes, 6 edges, DSL 0.7.0,
+      with the fixed class names and caps</li>
+  <li><code>dify-bot/smoke_test.py</code> — the three-intent API check (needs a published app
+      + API key)</li>
+  <li><code>dify-bot/NOTES.md</code> — URL-by-URL provenance for the DSL schema (verified
+      against Dify 1.16.0's source; the live instance ran the <code>1.16.0-rc1</code> docker
+      tag), plus the incident log with the full HTTP 400 body quoted in this chapter</li>
+  <li><code>reports/intent_eval.json</code> → <code>dify_classifier_json_tokens</code> — the
+      100-vs-47 measurement, done with the served model's own tokenizer</li>
+</ul>
+
+<div class="pager">
+  <a href="03-langgraph.html"><span class="dir">← Previous</span> Chapter 3 · LangGraph</a>
+  <a class="next" href="05-patterns.html"><span class="dir">Next →</span> Chapter 5 · Patterns</a>
+</div>
+
+<script src="assets/charts.js"></script>
+<script>
+FT.barChart(document.getElementById("chart-tokens").closest(".fig"), {
+  ariaLabel: "Bar chart: the classifier JSON needs 100 tokens with the original long class names, over the 64-token cap, versus 47 tokens with the fixed short names",
+  max: 120, labelWidth: 205,
+  bars: [
+    { name: "Long class names (original)", value: 100, label: "100 tok — over cap", color: "var(--de-emphasis)", tip: "cap was 64: JSON truncated mid-object → HTTP 400" },
+    { name: "Short names (fixed)", value: 47, label: "47 tok — fits", color: "var(--series-1)", tip: "guidance moved to the instruction field; cap raised to 256" }
+  ]
+});
+</script>
+</div>
+</body>
+</html>

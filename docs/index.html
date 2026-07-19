@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chatbots, visualized — two real service bots on one compressed model</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="wrap">
+
+<header class="site-head">
+  <a class="brand" href="index.html">Chatbots, visualized <span>· medical 7B case study</span></a>
+  <nav class="site-nav">
+    <a href="index.html" aria-current="page">Overview</a>
+    <a href="01-serving.html">1 · Serving</a>
+    <a href="02-intent.html">2 · Intent</a>
+    <a href="03-langgraph.html">3 · LangGraph</a>
+    <a href="04-dify.html">4 · Dify</a>
+    <a href="05-patterns.html">5 · Patterns</a>
+    <button class="theme-toggle" type="button" aria-label="Switch to dark mode">Dark mode</button>
+  </nav>
+</header>
+
+<h1>From served model to service chatbot — shown with two real builds</h1>
+<p class="lede">Two earlier walkthroughs <a href="../../medical-llm/docs/index.html">finetuned</a>
+a medical 7B model and <a href="../../medical-llm-pdq/docs/index.html">compressed it behind a
+vLLM endpoint</a> (links work when the repos sit side by side). This one puts that endpoint to
+work: the same model becomes a clinic customer-service chatbot, built twice — once in
+<strong>code with LangGraph</strong>, once <strong>visually with Dify</strong>. Both share one
+load-bearing idea: <strong>query intent recognition</strong> — classify every message as
+medical, general chat, or a request for a human <em>before</em> answering it. Every number on
+these pages was measured against the running system, including the two bugs that broke it.</p>
+
+<div class="tiles">
+  <div class="tile">
+    <div class="label">Intent accuracy</div>
+    <div class="value">28<small>/30</small></div>
+    <div class="sub">few-shot classifier, 3 intents · <span class="delta-good">was 26/30 zero-shot</span></div>
+  </div>
+  <div class="tile">
+    <div class="label">Routing overhead</div>
+    <div class="value">0.039<small> s</small></div>
+    <div class="sub">one extra LLM call per turn</div>
+  </div>
+  <div class="tile">
+    <div class="label">LangGraph smoke test</div>
+    <div class="value">4<small>/4</small></div>
+    <div class="sub">routing ×2 · interrupt · memory</div>
+  </div>
+  <div class="tile">
+    <div class="label">Dify smoke test</div>
+    <div class="value">3<small>/3</small></div>
+    <div class="sub">over the published app API</div>
+  </div>
+</div>
+
+<h2>The pattern at a glance</h2>
+<p>A specialist model answering everything is a liability: it lectures small-talkers with
+citations and buries urgent "get me a human" requests in medical prose. The fix is one
+<span style="color:var(--series-1);font-weight:600">classification step</span> in front of three
+different policies. Both frameworks implement exactly this shape — that's the point of building
+it twice.</p>
+
+<div class="card" style="overflow-x:auto; padding:16px 8px;">
+  <svg viewBox="0 0 900 210" width="900" height="210" role="img"
+       aria-label="Diagram: a user message flows into an intent classifier, which routes it to one of three paths — medical answer with disclaimer, general front-desk chat, or human handoff — and each path replies to the user">
+    <defs>
+      <marker id="arr" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M0,0 L8,4 L0,8 Z" fill="var(--baseline)"/>
+      </marker>
+    </defs>
+    <g font-family="system-ui,sans-serif">
+      <rect x="8" y="76" width="150" height="58" rx="9" fill="var(--surface)" stroke="var(--border)"/>
+      <text x="83" y="100" text-anchor="middle" font-size="13" font-weight="640" fill="var(--text-primary)">User message</text>
+      <text x="83" y="118" text-anchor="middle" font-size="11.5" fill="var(--text-secondary)">"can metformin…?"</text>
+      <line x1="160" y1="105" x2="196" y2="105" stroke="var(--baseline)" stroke-width="1.5" marker-end="url(#arr)"/>
+
+      <rect x="198" y="76" width="170" height="58" rx="9" fill="var(--accent-wash)" stroke="var(--series-1)" stroke-width="1.1"/>
+      <text x="283" y="100" text-anchor="middle" font-size="13" font-weight="640" fill="var(--text-primary)">Intent classifier</text>
+      <text x="283" y="118" text-anchor="middle" font-size="11.5" fill="var(--text-secondary)">same model · 1 word out</text>
+
+      <line x1="370" y1="90" x2="428" y2="40" stroke="var(--baseline)" stroke-width="1.5" marker-end="url(#arr)"/>
+      <line x1="370" y1="105" x2="428" y2="105" stroke="var(--baseline)" stroke-width="1.5" marker-end="url(#arr)"/>
+      <line x1="370" y1="120" x2="428" y2="170" stroke="var(--baseline)" stroke-width="1.5" marker-end="url(#arr)"/>
+
+      <rect x="430" y="12" width="190" height="54" rx="9" fill="var(--surface)" stroke="var(--border)"/>
+      <text x="525" y="34" text-anchor="middle" font-size="12.5" font-weight="640" fill="var(--text-primary)">MEDICAL → answer + disclaimer</text>
+      <text x="525" y="52" text-anchor="middle" font-size="11" fill="var(--text-secondary)">yes/no/maybe, then rationale</text>
+
+      <rect x="430" y="78" width="190" height="54" rx="9" fill="var(--surface)" stroke="var(--border)"/>
+      <text x="525" y="100" text-anchor="middle" font-size="12.5" font-weight="640" fill="var(--text-primary)">GENERAL → front-desk chat</text>
+      <text x="525" y="118" text-anchor="middle" font-size="11" fill="var(--text-secondary)">hours, parking, greetings</text>
+
+      <rect x="430" y="144" width="190" height="54" rx="9" fill="var(--surface)" stroke="var(--border)"/>
+      <text x="525" y="166" text-anchor="middle" font-size="12.5" font-weight="640" fill="var(--text-primary)">HANDOFF → human agent</text>
+      <text x="525" y="184" text-anchor="middle" font-size="11" fill="var(--text-secondary)">bot pauses, operator replies</text>
+
+      <line x1="622" y1="39" x2="688" y2="95" stroke="var(--baseline)" stroke-width="1.5"/>
+      <line x1="622" y1="105" x2="688" y2="105" stroke="var(--baseline)" stroke-width="1.5"/>
+      <line x1="622" y1="171" x2="688" y2="115" stroke="var(--baseline)" stroke-width="1.5" marker-end="url(#arr)"/>
+
+      <rect x="690" y="76" width="150" height="58" rx="9" fill="var(--surface)" stroke="var(--border)"/>
+      <text x="765" y="100" text-anchor="middle" font-size="13" font-weight="640" fill="var(--text-primary)">Reply to user</text>
+      <text x="765" y="118" text-anchor="middle" font-size="11.5" fill="var(--text-secondary)">policy matches intent</text>
+    </g>
+  </svg>
+</div>
+
+<h2>The experiment in one picture</h2>
+<p>Does the classifier need those six example lines in its prompt? Thirty labeled clinic
+messages, ten per intent, sent through the live endpoint both ways. Zero-shot gets the label
+<em>definitions</em> but no examples — and quietly waves 4 of 10 medical questions through as
+small talk. Six examples fix most of that. Chapter 2 dissects every miss.</p>
+
+<div class="fig">
+  <p class="fig-title">Intent classification accuracy, zero-shot vs few-shot</p>
+  <p class="fig-sub">30 labeled messages against the live endpoint, greedy decoding — only the prompt differs</p>
+  <div class="plot" id="chart-teaser"></div>
+  <p class="note">The gap is concentrated where it hurts: zero-shot scored 6/10 on medical
+  questions — including "do statins reduce heart-attack risk?", which it labeled GENERAL.</p>
+  <details class="chart-table">
+    <summary>View as table</summary>
+    <table class="data">
+      <tr><th>Condition</th><th>Overall</th><th>Medical</th><th>General</th><th>Handoff</th></tr>
+      <tr><td>Zero-shot (definitions only)</td><td>26/30</td><td>6/10</td><td>10/10</td><td>10/10</td></tr>
+      <tr><td>Few-shot (+ 6 examples)</td><td>28/30</td><td>9/10</td><td>10/10</td><td>9/10</td></tr>
+    </table>
+  </details>
+</div>
+
+<h2>Chapters</h2>
+<ol class="chapters">
+  <li><a href="01-serving.html">
+    <span class="num">CHAPTER 1</span>
+    <span class="t">The endpoint isn't a chatbot yet</span>
+    Chat frameworks speak in system prompts — and this fine-tune's chat template rejects them. One Jinja file fixes it.
+  </a></li>
+  <li><a href="02-intent.html">
+    <span class="num">CHAPTER 2</span>
+    <span class="t">Intent recognition</span>
+    The load-bearing step: why route before answering, and a measured zero-shot vs few-shot ablation with every miss shown.
+  </a></li>
+  <li><a href="03-langgraph.html">
+    <span class="num">CHAPTER 3</span>
+    <span class="t">The code-first build: LangGraph</span>
+    Intent as a graph node, routing as conditional edges, memory as a checkpointer, human handoff as an interrupt.
+  </a></li>
+  <li><a href="04-dify.html">
+    <span class="num">CHAPTER 4</span>
+    <span class="t">The visual build: Dify</span>
+    The same pattern as boxes on a canvas — and the classifier bug where 100 tokens of JSON hit a 64-token cap.
+  </a></li>
+  <li><a href="05-patterns.html">
+    <span class="num">CHAPTER 5</span>
+    <span class="t">Two frameworks, one pattern</span>
+    What's identical, what each framework buys you, everything that broke, and the honest limits of both bots.
+  </a></li>
+</ol>
+
+<h2>Where the numbers come from</h2>
+<p>This is a working system, not a slide deck. Every figure traces to a runnable script or a
+smoke test in this repo:</p>
+<ul>
+  <li><code>eval_intent_prompting.py</code> → <code>reports/intent_eval.json</code> /
+      <code>.md</code> — the zero-shot vs few-shot ablation, per-turn latencies, and the Dify
+      JSON token measurements</li>
+  <li><code>langgraph-bot/smoke_test.py</code> — routing, memory, interrupt and resume,
+      asserted against the live server (4/4)</li>
+  <li><code>dify-bot/smoke_test.py</code> — the three intents through the published Dify app's
+      API (3/3)</li>
+  <li><code>serving/serve_vllm.sh</code> + <code>serving/chat_template_system.jinja</code> —
+      the serving layer both bots depend on</li>
+  <li><code>dify-bot/NOTES.md</code> — source-by-source provenance for the Dify DSL schema</li>
+</ul>
+
+<p class="foot">Case study: the compressed BioMistral-7B medical model from
+<a href="../../medical-llm-pdq/docs/index.html">Compression, visualized</a>, served by vLLM on
+an RTX 4090 and wired into two chatbots in July 2026. The bots answer medical questions and are
+for education and research only — never for clinical use. The subject of these pages is the
+<em>chatbot architecture</em>, not medical advice.</p>
+
+<script src="assets/charts.js"></script>
+<script>
+FT.barChart(document.getElementById("chart-teaser").closest(".fig"), {
+  ariaLabel: "Bar chart: overall intent accuracy is 26 of 30 zero-shot and 28 of 30 few-shot; the medical class alone rises from 6 of 10 to 9 of 10",
+  max: 100, labelWidth: 190,
+  bars: [
+    { name: "Zero-shot · overall", value: 86.7, label: "26/30", color: "var(--de-emphasis)", tip: "definitions only, no examples" },
+    { name: "Few-shot · overall", value: 93.3, label: "28/30", color: "var(--series-1)", tip: "same prompt + 6 examples" },
+    { name: "Zero-shot · medical only", value: 60, label: "6/10", color: "var(--de-emphasis)", tip: "4 medical questions labeled GENERAL" },
+    { name: "Few-shot · medical only", value: 90, label: "9/10", color: "var(--series-1)", tip: "1 miss: amoxicillin side effects" }
+  ]
+});
+</script>
+</div>
+</body>
+</html>

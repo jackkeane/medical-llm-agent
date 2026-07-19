@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chapter 3 · LangGraph — Chatbots, visualized</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="wrap">
+
+<header class="site-head">
+  <a class="brand" href="index.html">Chatbots, visualized <span>· medical 7B case study</span></a>
+  <nav class="site-nav">
+    <a href="index.html">Overview</a>
+    <a href="01-serving.html">1 · Serving</a>
+    <a href="02-intent.html">2 · Intent</a>
+    <a href="03-langgraph.html" aria-current="page">3 · LangGraph</a>
+    <a href="04-dify.html">4 · Dify</a>
+    <a href="05-patterns.html">5 · Patterns</a>
+    <button class="theme-toggle" type="button" aria-label="Switch to dark mode">Dark mode</button>
+  </nav>
+</header>
+
+<p class="kicker">Chapter 3</p>
+<h1>The code-first build: LangGraph</h1>
+<p class="lede">LangGraph's pitch is that a chatbot is a <strong>state machine</strong>: nodes
+are functions, edges decide what runs next, and a shared state object flows through. That maps
+one-to-one onto Chapter 2's pattern — the classifier is a node, routing is a conditional edge,
+and the three policies are three more nodes. This chapter walks the ~340 lines that implement
+it, then shows the four-case smoke test that proves each mechanism against the live server.</p>
+
+<div class="tiles">
+  <div class="tile">
+    <div class="label">Smoke test</div>
+    <div class="value">4<small>/4</small></div>
+    <div class="sub">routing ×2 · interrupt · memory</div>
+  </div>
+  <div class="tile">
+    <div class="label">Graph</div>
+    <div class="value">4<small> nodes</small></div>
+    <div class="sub">1 classifier + 3 policy branches</div>
+  </div>
+  <div class="tile">
+    <div class="label">Memory</div>
+    <div class="value">1<small> id</small></div>
+    <div class="sub">thread_id → checkpointed history</div>
+  </div>
+  <div class="tile">
+    <div class="label">Handoff</div>
+    <div class="value">0<small> tokens</small></div>
+    <div class="sub">interrupt(): the graph pauses, no LLM</div>
+  </div>
+</div>
+
+<h2>The graph, literally</h2>
+<p>Everything in <code>bot/graph.py</code> is this picture. State is a message history plus one
+string field, <code>intent</code>. The classifier node writes that field; a conditional edge
+reads it; each branch appends its reply to the history and ends the turn.</p>
+
+<div class="card" style="overflow-x:auto; padding:16px 8px;">
+  <svg viewBox="0 0 880 214" width="880" height="214" role="img"
+       aria-label="LangGraph topology: START flows to the classify_intent node, whose conditional edge routes on the intent field to one of medical_answer, general_answer, or human_handoff, and all three flow to END">
+    <defs>
+      <marker id="arrG" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M0,0 L8,4 L0,8 Z" fill="var(--baseline)"/>
+      </marker>
+    </defs>
+    <g font-family="system-ui,sans-serif">
+      <circle cx="42" cy="107" r="26" fill="var(--surface)" stroke="var(--border)"/>
+      <text x="42" y="111" text-anchor="middle" font-size="11.5" font-weight="650" fill="var(--text-secondary)">START</text>
+      <line x1="70" y1="107" x2="118" y2="107" stroke="var(--baseline)" stroke-width="1.5" marker-end="url(#arrG)"/>
+
+      <rect x="120" y="78" width="168" height="58" rx="9" fill="var(--accent-wash)" stroke="var(--series-1)" stroke-width="1.1"/>
+      <text x="204" y="102" text-anchor="middle" font-size="12.5" font-weight="650" font-family="ui-monospace,monospace" fill="var(--text-primary)">classify_intent</text>
+      <text x="204" y="120" text-anchor="middle" font-size="11" fill="var(--text-secondary)">writes state["intent"]</text>
+
+      <line x1="290" y1="92" x2="368" y2="42" stroke="var(--baseline)" stroke-width="1.5" marker-end="url(#arrG)"/>
+      <line x1="290" y1="107" x2="368" y2="107" stroke="var(--baseline)" stroke-width="1.5" marker-end="url(#arrG)"/>
+      <line x1="290" y1="122" x2="368" y2="172" stroke="var(--baseline)" stroke-width="1.5" marker-end="url(#arrG)"/>
+      <text x="329" y="66" text-anchor="middle" font-size="10.5" fill="var(--text-muted)">MEDICAL</text>
+      <text x="329" y="100" text-anchor="middle" font-size="10.5" fill="var(--text-muted)">GENERAL</text>
+      <text x="329" y="160" text-anchor="middle" font-size="10.5" fill="var(--text-muted)">HANDOFF</text>
+
+      <rect x="370" y="14" width="190" height="54" rx="9" fill="var(--surface)" stroke="var(--border)"/>
+      <text x="465" y="37" text-anchor="middle" font-size="12.5" font-weight="650" font-family="ui-monospace,monospace" fill="var(--text-primary)">medical_answer</text>
+      <text x="465" y="55" text-anchor="middle" font-size="11" fill="var(--text-secondary)">LLM + disclaimer prompt</text>
+
+      <rect x="370" y="80" width="190" height="54" rx="9" fill="var(--surface)" stroke="var(--border)"/>
+      <text x="465" y="103" text-anchor="middle" font-size="12.5" font-weight="650" font-family="ui-monospace,monospace" fill="var(--text-primary)">general_answer</text>
+      <text x="465" y="121" text-anchor="middle" font-size="11" fill="var(--text-secondary)">LLM + front-desk prompt</text>
+
+      <rect x="370" y="146" width="190" height="54" rx="9" fill="var(--surface)" stroke="var(--border)"/>
+      <text x="465" y="169" text-anchor="middle" font-size="12.5" font-weight="650" font-family="ui-monospace,monospace" fill="var(--text-primary)">human_handoff</text>
+      <text x="465" y="187" text-anchor="middle" font-size="11" fill="var(--text-secondary)">interrupt() — no LLM call</text>
+
+      <line x1="562" y1="41" x2="768" y2="98" stroke="var(--baseline)" stroke-width="1.5"/>
+      <line x1="562" y1="107" x2="766" y2="107" stroke="var(--baseline)" stroke-width="1.5"/>
+      <line x1="562" y1="173" x2="768" y2="116" stroke="var(--baseline)" stroke-width="1.5" marker-end="url(#arrG)"/>
+
+      <circle cx="796" cy="107" r="26" fill="var(--surface)" stroke="var(--border)"/>
+      <text x="796" y="111" text-anchor="middle" font-size="11.5" font-weight="650" fill="var(--text-secondary)">END</text>
+    </g>
+  </svg>
+</div>
+
+<p>The wiring is exactly as short as the picture suggests — the router is a plain function that
+reads state, and the mapping ties its return values to nodes:</p>
+
+<pre><code>graph.add_edge(START, "classify_intent")
+graph.<span class="hl">add_conditional_edges</span>("classify_intent", route_by_intent, {
+    "MEDICAL": "medical_answer",
+    "GENERAL": "general_answer",
+    "HANDOFF": "human_handoff",
+})
+<span class="c"># route_by_intent just returns state["intent"] — unknown values fall back to MEDICAL</span></code></pre>
+
+<h2>Memory is a checkpointer, not a variable</h2>
+<p>Nothing in the node code accumulates history. Instead the graph compiles with a
+<strong>checkpointer</strong> (<code>MemorySaver</code> here), and every call carries a
+<code>thread_id</code>. LangGraph saves state after each step and reloads it when the same
+thread returns — so "what did I just say to you?" works because the checkpoint holds the earlier
+turns, not because the client resent them:</p>
+
+<pre><code>app = graph.compile(checkpointer=MemorySaver())
+config = {"configurable": {<span class="hl">"thread_id"</span>: "f1001e86-…"}}
+app.invoke({"messages": [HumanMessage("hi there!")]}, config)   <span class="c"># turn 1</span>
+app.invoke({"messages": [HumanMessage("what did I just say?")]}, config)  <span class="c"># turn 2 — remembers</span></code></pre>
+
+<div class="callout">
+<strong>Swap the class, keep the code.</strong> <code>MemorySaver</code> lives in RAM and dies
+with the process — right for a walkthrough. The production move is the same API with a
+different backend (SQLite/Postgres checkpointers), which is why <code>build_graph()</code>
+takes the checkpointer as a parameter.</div>
+
+<h2>Handoff: the graph stops mid-air</h2>
+<p>The handoff branch shows LangGraph's most distinctive mechanism. <code>interrupt()</code>
+suspends the graph <em>inside the node</em>; the checkpoint holds its position; the caller sees
+a structured payload instead of an answer. Whenever an operator replies, execution resumes at
+the exact same line, and the operator's text becomes the return value:</p>
+
+<pre><code>def human_handoff(state):
+    operator_text = <span class="hl">interrupt</span>({"reason": "User requested a human agent",
+                               "last_user_message": …})   <span class="c"># ── graph pauses here</span>
+    return {"messages": [AIMessage(content=operator_text)]}
+
+<span class="c"># later — possibly minutes later, from another process:</span>
+app.invoke(<span class="hl">Command(resume=</span>"Hi, this is Sam from the clinic — how can I help?"<span class="hl">)</span>, config)</code></pre>
+
+<p>No polling loop, no second service, no fake "please wait" message generated by the LLM — the
+pause is a first-class graph state. The CLI (<code>chat.py</code>) surfaces it as an
+<code>operator&gt;</code> prompt.</p>
+
+<h2>Streaming, with the label kept backstage</h2>
+<p>One subtlety worth copying: <code>chat.py</code> streams with
+<code>stream_mode="messages"</code>, which yields every token from <em>every</em> LLM call —
+including the classifier's raw <code>MEDICAL</code>/<code>GENERAL</code> label. The stream
+handler filters chunks by their source node, so the user sees answer tokens live but never the
+routing machinery:</p>
+
+<pre><code>_ANSWER_NODES = frozenset({"medical_answer", "general_answer", "human_handoff"})
+
+for chunk, metadata in app.stream(inputs, config, stream_mode="messages"):
+    if metadata["langgraph_node"] not in _ANSWER_NODES:
+        <span class="hl">continue</span>   <span class="c"># classifier tokens exist — the user just never sees them</span>
+    print(chunk.content, end="", flush=True)</code></pre>
+
+<p class="note" style="margin-top:6px">(<code>human_handoff</code> sits in the allow-set for
+completeness but never streams — it makes no LLM call.)</p>
+
+<h2>Proof: the four-case smoke test</h2>
+<p><code>smoke_test.py</code> runs non-interactively against the live server and asserts the
+behavior, not just "no crash." All four pass against the live server:</p>
+
+<table class="data">
+  <tr><th>Case</th><th>Input</th><th>What must be true to pass</th></tr>
+  <tr><td>1 · routing</td><td>"hi there, how are you today?"</td><td>intent == GENERAL, non-empty reply</td></tr>
+  <tr><td>2 · routing</td><td>"Do statins reduce the risk of heart attack…?"</td><td>intent == MEDICAL, non-empty reply</td></tr>
+  <tr><td>3 · handoff</td><td>"I want to speak to a human agent, please."</td><td>intent == HANDOFF, a real pending interrupt, and after <code>Command(resume=…)</code> the operator text is the final assistant message, verbatim</td></tr>
+  <tr><td>4 · memory</td><td>"what did I just say to you?" <em>(same thread as case 1)</em></td><td>non-empty reply on the reused thread — exercises the checkpointer reload (the test does not grade the reply's content)</td></tr>
+</table>
+
+<div class="callout warn">
+<strong>Version note, honestly earned.</strong> This env started on langgraph 1.0.7 and was
+upgraded to <strong>1.2.9</strong> before building — not for fashion: 1.0.7 sits below the
+patch line of CVE-2026-28277 (unsafe checkpoint deserialization, fixed in 1.0.10), and current
+official docs assume the ≥1.1 streaming APIs. The bot itself sticks to APIs stable across 1.x
+(<code>interrupt</code>/<code>Command</code>, <code>stream_mode="messages"</code>), so it runs
+on either — but a walkthrough shouldn't teach from a known-vulnerable pin.</div>
+
+<h2>Where these facts come from</h2>
+<ul>
+  <li><code>langgraph-bot/bot/graph.py</code>, <code>bot/prompts.py</code>,
+      <code>bot/llm.py</code> — the ~340-line implementation quoted throughout</li>
+  <li><code>langgraph-bot/chat.py</code> — streaming CLI with the node filter and operator
+      prompt</li>
+  <li><code>langgraph-bot/smoke_test.py</code> — the four assertions in the table, runnable
+      any time the server is up</li>
+</ul>
+
+<div class="pager">
+  <a href="02-intent.html"><span class="dir">← Previous</span> Chapter 2 · Intent recognition</a>
+  <a class="next" href="04-dify.html"><span class="dir">Next →</span> Chapter 4 · Dify</a>
+</div>
+
+<script src="assets/charts.js"></script>
+</div>
+</body>
+</html>
