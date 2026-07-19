@@ -1,0 +1,21 @@
+{{ bos_token }}{%- set ns = namespace(system='', first_user=true) -%}
+{%- for m in messages -%}
+  {%- if m['role'] == 'system' -%}
+    {%- set ns.system = ns.system + m['content'] + '\n\n' -%}
+  {%- endif -%}
+{%- endfor -%}
+{%- for m in messages -%}
+  {%- if m['role'] == 'user' -%}
+    {%- if ns.first_user -%}
+      {{- '[INST] ' + ns.system + m['content'] + ' [/INST]' -}}
+      {%- set ns.first_user = false -%}
+    {%- else -%}
+      {{- '[INST] ' + m['content'] + ' [/INST]' -}}
+    {%- endif -%}
+  {%- elif m['role'] == 'assistant' -%}
+    {{- m['content'] + eos_token + ' ' -}}
+  {%- elif m['role'] == 'system' -%}
+  {%- else -%}
+    {{- raise_exception('Only system, user and assistant roles are supported!') -}}
+  {%- endif -%}
+{%- endfor -%}
